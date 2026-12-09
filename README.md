@@ -1,6 +1,7 @@
 # P1: Omnichannel inventory reservation & allocation engine
 
 **Candidate:** Anisha Saha (23BCE1541) · Aptos Intern Hiring 2027 · Problem 1
+
 **Repository (full commit history):** https://github.com/anishasaha25/AnishaSaha_P1_Aptos_Assessment
 
 A checkout engine for flash sales. It does four things:
