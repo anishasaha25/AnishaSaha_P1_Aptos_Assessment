@@ -117,4 +117,4 @@ The search is exact branch-and-bound:
 - **Hot-SKU sharded counters (Level 3).** I sampled `pg_stat_activity` during the 5,000-checkout sale: at most 2 sessions were ever waiting on a row lock, and most connections were idle. Row contention is not the limit (Python request handling is), so sharding would add invariant complexity (a sum over shards) for no gain. A sketch is in the README.
 - **Re-optimising allocation after payment.** It adds a failure mode after the pivot.
 - **High availability for Postgres and nginx.** Each is a single point of failure.
-- **Not modelled:** auth, real geography, returns, backorders, and persistence for the mock ledger.
+- **Not modelled:** auth, real geography, returns, backorders.

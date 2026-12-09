@@ -13,7 +13,7 @@ H="docker compose run --rm -T harness python"
 MODE="${1:-kill-during-load}"
 
 kill_during_load() {
-  docker compose up -d --wait app1 app2 >/dev/null 2>&1
+  docker compose up -d --wait --no-recreate app1 app2 >/dev/null 2>&1
   $H seed.py
   echo ">>> starting load"
   $H load.py --shoppers "${SHOPPERS:-5000}" --run chaos > harness/out/chaos_load.log 2>&1 &
@@ -35,7 +35,7 @@ kill_during_load() {
 }
 
 kill_payment_provider() {
-  docker compose up -d --wait app1 app2 payment-mock >/dev/null 2>&1
+  docker compose up -d --wait --no-recreate app1 app2 payment-mock >/dev/null 2>&1
   $H seed.py
   echo ">>> starting load"
   $H load.py --shoppers "${SHOPPERS:-5000}" --run chaos-payment > harness/out/chaos_payment_load.log 2>&1 &
@@ -56,7 +56,7 @@ kill_payment_provider() {
 }
 
 crash_mid_saga() {
-  docker compose up -d --wait app1 app2 >/dev/null 2>&1
+  docker compose up -d --wait --no-recreate app1 app2 >/dev/null 2>&1
   local key="crash-demo-$(date +%s)"
   local sku="CRASH-$(date +%s)"
   $H -c "from common import add_stock, db; add_stock(db(), {}, {'$sku': 2500}, [('$sku', 'W3', 3, 0)])"

@@ -12,7 +12,7 @@ A checkout engine for flash sales. It does four things:
 |---|---|
 | Design doc (component diagram, data model, consistency model, failure modes, what was left out) | [docs/DESIGN.md](docs/DESIGN.md) |
 | Code | [app/](app/) (about 1,650 lines of Python, including docstrings) |
-| Automated tests for the hard core | [tests/](tests/): 36 tests against a real Postgres |
+| Automated tests for the hard core | [tests/](tests/): 38 tests against a real Postgres |
 | Harness: data generator, mock payment provider, load script, invariant checker, chaos | [harness/](harness/) |
 | Deployment | [docker-compose.yml](docker-compose.yml): `docker compose up` |
 
@@ -53,7 +53,7 @@ curl -s localhost:8080/orders/<order_id>/allocation/explain
 ## Run the tests
 
 ```bash
-docker compose run --rm tests        # 36 tests, ~20 s, against a real Postgres (database inventory_test)
+docker compose run --rm tests        # 38 tests, ~20 s, against a real Postgres (database inventory_test)
 ```
 
 The tests target the risky parts, not the happy path:
@@ -90,6 +90,7 @@ The stack must be up (`docker compose up -d`). The harness tools run in their ow
 ```bash
 harness/run_all.sh                       # seed → race → 5,000 concurrent checkouts → replay 500 keys → allocation benchmark → invariants
 harness/chaos.sh kill-during-load        # same load, kill -9 app1 once 100 orders exist, restart it, replay, wait ≤ 7 min, check invariants
+harness/chaos.sh kill-payment-provider   # kill -9 the payment provider mid-sale, restart it 10 s later; money must still add up
 harness/chaos.sh crash-mid-saga          # the brief's example: app1 dies after the charge, before allocation; app2 finishes it
 ```
 
@@ -106,7 +107,7 @@ RESERVATION_TTL_S=30 docker compose up -d && DRAIN_WAIT=120 harness/run_all.sh
 | `race.py` | 50 rounds: one unit, one shopper on each replica at the same instant → expects exactly `[201, 409]` |
 | `check_invariants.py` | conservation per SKU/node against the seed snapshot; safety stock; reserved = open holds; sold = shipped; one order per reservation; **money against the provider's ledger**; `--wait-drain` adds "reserved = 0, no open sagas" |
 | `allocation_bench.py` | split-shipment rate of the engine vs nearest-node greedy on 2,000 flash-sale + 300 adversarial carts, checked against a brute-force oracle |
-| `mock_payment/` | the provider: idempotent per key, 3 kinds of timeout (charged but reply lost / never processed / charges late), atomic cancel-or-get |
+| `mock_payment/` | The payment provider. It is idempotent per key, has 3 kinds of timeout (charged but reply lost / never processed / charges late), and offers an atomic cancel-or-get. Like a real provider it never forgets a decision: every change goes to a journal on a Docker volume before it replies, and the journal is replayed on restart, so even a `kill -9` of the provider loses no charge. |
 
 ### Results from my runs (MacBook, Docker Desktop, 10 vCPU)
 
@@ -119,6 +120,7 @@ RESERVATION_TTL_S=30 docker compose up -d && DRAIN_WAIT=120 harness/run_all.sh
 | Allocation, 2,000 flash-sale carts | split-shipment rate **96.3% → 59.8%** (greedy → engine); shipments/order 2.76 → 1.60; km/order 59.1 → 57.0; solve p99 0.16 ms |
 | Allocation, 300 adversarial carts | split-shipment rate **100% → 0%**; matches the brute-force oracle 150/150 |
 | `kill -9` app1 mid-run (after 167 orders), default 5-minute TTL, then restart | 93 checkouts were in flight on app1, at every saga stage. app2 finished all of them after the 10 s lease. 42 were at RESERVATION_CONFIRMED, 37 at PAYMENT_PENDING, 11 at PAID (the brief's "paid, not yet allocated" case) and 3 at ALLOCATED. Exactly 5,000 checkouts completed; 500/500 replays identical. Reserved stock reached 0 about 5 min 16 s after the kill, inside the 6-minute window, and all 7 invariants PASS. |
+| `kill -9` the payment provider mid-sale (after 129 orders), restart 10 s later | Exactly 5,000 checkouts. All 40 charges made before the crash survived it (journal replayed): 37 orders had already confirmed, and 3 were charged as the provider died, with the reply lost; reconcile found them CHARGED and confirmed them. The 474 checkouts made during the outage got 202 PAYMENT_UNKNOWN, were reconciled once the provider was back, and ended PAYMENT_FAILED with no charge and their stock released. 500/500 replays identical; all 7 invariants PASS, including money against the provider. |
 | Crash mid-saga demo | the retrying client gets `201 CONFIRMED` after about 10 s (the lease length); the saga log shows app1 → app2 |
 
 ## API
@@ -176,7 +178,7 @@ docs/DESIGN.md     design document
 - **Unknown payments can hold stock while the provider is down.** If the provider is unreachable, those holds stay held. This is deliberate, but the stock is unavailable until the provider answers.
 - **The plan is fixed at reserve time.** Stock freed later (expired carts) isn't used to improve an existing reservation's plan.
 - **The search budget can make plans differ.** If the allocator hits its budget (never seen in the harness), the plan is the best found and is flagged `optimal=false`; the explain API's replay may then differ.
-- **The mock ledger is in memory.** Restarting `payment-mock` mid-run breaks the money check. It is a mock.
+- **A payment-provider outage fails the checkouts made during it.** Charges that never reached the provider are cancelled when it comes back, so those orders end as PAYMENT_FAILED and their stock is released. Nobody is charged. Retrying those charges later could charge a customer long after they left.
 - **Throughput is bounded by Python, not the database.** During the sale, at most 2 Postgres sessions were ever waiting on a row lock, and about 70 of 80 connections were idle. The limit is request handling in the two single-process replicas. These are laptop numbers.
 
 ## What I would do with another week
