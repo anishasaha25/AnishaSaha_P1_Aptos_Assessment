@@ -1,0 +1,7 @@
+__pycache__/
+.pytest_cache/
+.hypothesis/
+harness/out/*
+!harness/out/.gitkeep
+*.zip
+.venv/

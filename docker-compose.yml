@@ -1,0 +1,110 @@
+name: inventory-p1
+
+x-app: &app
+  build: { context: ., target: runtime }
+  image: inventory-p1-app
+  init: true                       # tini as PID 1: `kill -9` of the app process ends the container
+  restart: unless-stopped
+  depends_on:
+    postgres: { condition: service_healthy }
+    payment-mock: { condition: service_healthy }
+  healthcheck:
+    test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/healthz', timeout=2)"]
+    interval: 3s
+    timeout: 3s
+    retries: 20
+
+x-app-env: &app-env
+  DATABASE_URL: postgresql://inventory:inventory@postgres:5432/inventory
+  PAYMENT_URL: http://payment-mock:9000
+  RESERVATION_TTL_S: ${RESERVATION_TTL_S:-300}
+  LEASE_S: ${LEASE_S:-10}
+  PAYMENT_TIMEOUT_S: ${PAYMENT_TIMEOUT_S:-2}
+  DB_POOL_MAX: ${DB_POOL_MAX:-40}
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: inventory
+      POSTGRES_PASSWORD: inventory
+      POSTGRES_DB: inventory
+    command: ["postgres", "-c", "max_connections=200"]
+    ports: ["55432:5432"]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U inventory -d inventory"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  payment-mock:
+    build: ./harness/mock_payment
+    image: inventory-p1-payment-mock
+    environment:
+      DECLINE_RATE: "0.15"
+      TIMEOUT_RATE: "0.05"
+      TIMEOUT_DELAY_SECONDS: "3"
+      LEDGER_PATH: /data/ledger.jsonl     # every charge decision is journaled before replying
+    volumes: ["payment-ledger:/data"]
+    restart: unless-stopped
+    ports: ["9000:9000"]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:9000/healthz', timeout=2)"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  app1:
+    <<: *app
+    environment: { <<: *app-env, REPLICA_ID: app1 }
+    ports: ["8081:8000"]
+
+  app2:
+    <<: *app
+    environment: { <<: *app-env, REPLICA_ID: app2 }
+    ports: ["8082:8000"]
+
+  lb:
+    image: nginx:1.27-alpine
+    volumes: ["./deploy/nginx.conf:/etc/nginx/nginx.conf:ro"]
+    ports: ["8080:8080"]
+    depends_on:
+      app1: { condition: service_healthy }
+      app2: { condition: service_healthy }
+
+  # One-shot: loads the demo/flash-sale dataset the first time (skips if stock exists).
+  seed:
+    build: { context: ., dockerfile: harness/Dockerfile }
+    image: inventory-p1-harness
+    command: ["python", "seed.py", "--if-empty"]
+    environment: &harness-env
+      DATABASE_URL: postgresql://inventory:inventory@postgres:5432/inventory
+      API_URL: http://lb:8080
+      APP1_URL: http://app1:8000
+      APP2_URL: http://app2:8000
+      PAYMENT_URL: http://payment-mock:9000
+    volumes: ["./harness/out:/harness/out"]
+    depends_on:
+      app1: { condition: service_healthy }
+    restart: "no"
+
+  # Harness CLI:  docker compose run --rm harness python <script>.py ...
+  harness:
+    image: inventory-p1-harness
+    build: { context: ., dockerfile: harness/Dockerfile }
+    profiles: ["harness"]
+    environment: *harness-env
+    volumes: ["./harness/out:/harness/out"]
+
+  # Test suite against a real Postgres:  docker compose run --rm tests
+  tests:
+    build: { context: ., target: test }
+    image: inventory-p1-tests
+    profiles: ["test"]
+    environment:
+      TEST_DATABASE_URL: postgresql://inventory:inventory@postgres:5432/inventory_test
+    depends_on:
+      postgres: { condition: service_healthy }
+
+volumes:
+  payment-ledger:
